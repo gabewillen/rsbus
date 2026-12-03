@@ -50,7 +50,11 @@ run(role="device", iface="virtual", channel="bench", dd=0x0A000002, fast=True)
 
 ```bash
 # passive listener with full field decode
-python -m rsbus monitor --iface can0 --learn map.json --jsonl bus.jsonl
+python -m rsbus monitor --iface can0 --message-map examples/lennox-sl280uhv-map.json --learn map.json --jsonl bus.jsonl
+
+# direct furnace control (SL280UHV over isolated can1 — see docs/PROTOCOL-MAP.md)
+uv run rsbus control --iface can1 --message-map examples/lennox-sl280uhv-map.json --diag --watch
+uv run rsbus control --iface can1 --message-map examples/lennox-sl280uhv-map.json --diag --blower 75 --hold 20
 
 # participating node (bench only — never on the live house bus)
 python -m rsbus node --role device --iface can0 --dd 0x0A000002 --et 0x70
@@ -130,6 +134,13 @@ short (ideally < 10 cm), i+/i− twisted, away from R.
 Correlate thermostat-screen flows with captured traffic per
 `docs/REVERSE-ENGINEERING.md`. After the session, real MID numbering
 drops in via `--message-map` without code changes.
+
+For keyboard-labeled captures of the thermostat functions, use
+[`tools/function_capture.py`](tools/function_capture.py) and its
+[capture guide](docs/FUNCTION-CAPTURE.md):
+
+    uv run python tools/function_capture.py
+    uv run python tools/function_capture.py --bridge
 
 ## Project layout
 

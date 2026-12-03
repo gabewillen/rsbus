@@ -36,6 +36,51 @@ CLASS_TAG_NAME = {1: "uig", 3: "broadcast", 5: "sc", 6: "diag"}
 
 ALL_SUBNETS = 0b11               # subnet field value 3 = all subnets
 
+# Confirmed production Lennox RSBus Class 3 MIDs (13-bit C3MID, bits 24..12)
+# captured live on SL280UH090V60C-03 + iComfort 49W95 (see docs/PROTOCOL-MAP.md).
+C3MID_SYSTEM_CLOCK = 0x0008
+C3MID_ASC_HEARTBEAT = 0x0080
+C3MID_DEVICE_STATUS = 0x0200
+C3MID_DEMAND_BLOWER = 0x0220
+C3MID_DEMAND_HEAT = 0x0221
+C3MID_DEMAND_COOL = 0x0224
+C3MID_DEMAND_HUMIDIFIER = 0x0225
+C3MID_OUTDOOR_TEMP = 0x0300
+C3MID_DISCHARGE_AIR_TEMP = 0x0305
+C3MID_FURNACE_IGNITION_DIAG = 0x1010
+C3MID_FURNACE_BLOWER_DIAG = 0x1030
+C3MID_FURNACE_VOLTAGE_DIAG = 0x1050
+
+# Confirmed production Class 1 MIDs (8-bit C1MID, bits 25..18)
+C1MID_ZONE_STATE = 0x85          # 0x06140000
+C1MID_HUMIDITY_STATE = 0x91      # 0x06440000 (TP=0)
+C1MID_ZONE_SETPOINT_CMD = 0x97   # 0x065C0000
+C1MID_HUMIDITY_SET_CMD = 0x9B    # 0x066C0000
+
+ZONE_SYSTEM_MODES: dict[int, str] = {
+    0: "off",
+    1: "heat",
+    2: "cool",
+    3: "heat_cool",
+}
+
+ZONE_FAN_MODES: dict[int, str] = {
+    0: "unknown",
+    1: "auto",
+    2: "circulate",
+    3: "on",
+}
+
+DEMAND_SERVICES: dict[int, str] = {
+    C3MID_DEMAND_BLOWER: "blower",
+    C3MID_DEMAND_HEAT: "heat",
+    C3MID_DEMAND_COOL: "cool",
+    C3MID_DEMAND_HUMIDIFIER: "humidifier",
+}
+
+Q12_4_SCALE = 16.0
+TEMP_SENSOR_OPEN = 0x8000
+
 
 # ------------------------------------------------------------- class 5 IDs ---
 # SC-layer message C5MIDs. The patent's Table VI gives the field position but
@@ -172,18 +217,17 @@ def build_class5_id(mid: int, *, ds: int = 0, ss: int = 0, et: int = 0, tp: int 
 
 
 def build_class3_id(mid: int, *, al: int = 0, src_et: int = 0, ss: int = 0, as_all: int = 0) -> int:
-    """Class 3 (broadcast) message per FIG. 10A/10B (granted sheets):
+    """Class 3 (broadcast) message confirmed against live Lennox RSBus silicon:
         ID28..ID26 = class (011)
-        ID25       = 0
-        ID24       = AL (alarm)
-        ID23..ID12 = C3MID (12 bits)
+        ID25       = AL (alarm flag: 0 for 0x0C/0x0D, 1 for 0x0E/0x0F)
+        ID24..ID12 = C3MID (13 bits; when AL=1: bit22=cleared, bits21..12=alert code)
         ID11       = AS (all subnets)
         ID10..ID2  = source Equipment Type (9 bits)
         ID1..ID0   = SS (source subnet, 2 bits)
     """
     i = CLASS_BROADCAST
-    i = _apply_field(i, 1, al & 1, 24)
-    i = _apply_field(i, 12, mid & 0x0FFF, 12)
+    i = _apply_field(i, 1, al & 1, 25)
+    i = _apply_field(i, 13, mid & 0x1FFF, 12)
     i = _apply_field(i, 1, as_all & 1, 11)
     i = _apply_field(i, 9, src_et & 0x1FF, 2)
     i = _apply_field(i, 2, ss & 0b11, 0)
@@ -251,8 +295,8 @@ def decode_id(arb_id: int) -> dict[str, Any]:
         out["msg"] = C5_MID_TO_NAME.get(out["c5mid"])
     elif cls == 3:
         out.update(
-            al=(i >> 24) & 1,
-            c3mid=(i >> 12) & 0x0FFF,
+            al=(i >> 25) & 1,
+            c3mid=(i >> 12) & 0x1FFF,
             as_all=(i >> 11) & 1,
             src_et=(i >> 2) & 0x1FF,
             ss=i & 0b11,
@@ -277,6 +321,167 @@ def decode_id(arb_id: int) -> dict[str, Any]:
         )
         out["msg"] = C6_MID_TO_NAME.get(out["c6mid"])
     return out
+
+
+def _bit(data: bytes, bit_index: int) -> bool:
+    """Return MSB-first bit at `bit_index` within `data`."""
+    return bool((data[bit_index // 8] >> (7 - (bit_index % 8))) & 1)
+
+
+def _decode_temp_sensor(data: bytes) -> float | None:
+    raw = int.from_bytes(data[:2], "big")
+    if raw == TEMP_SENSOR_OPEN:
+        return None
+    signed = raw - 0x10000 if raw & 0x8000 else raw
+    return signed / Q12_4_SCALE
+
+
+def _decode_zone_mode_and_setpoints(data: bytes) -> dict[str, Any]:
+    heat_sp = ((data[1] << 4) | (data[2] >> 4)) / Q12_4_SCALE
+    cool_sp = (((data[2] & 0x0F) << 8) | data[3]) / Q12_4_SCALE
+    flags = data[4]
+    sys_code = (flags >> 5) & 0b111
+    fan_code = (flags >> 3) & 0b11
+    return {
+        "heat_setpoint_f": heat_sp,
+        "cool_setpoint_f": cool_sp,
+        "system_mode": ZONE_SYSTEM_MODES.get(sys_code, f"mode_{sys_code}"),
+        "fan_mode": ZONE_FAN_MODES[fan_code],
+        "active_state": flags & 0b111,
+    }
+
+
+def decode_observed_frame(arb_id: int, data: bytes) -> dict[str, Any] | None:
+    """Decode confirmed production Lennox RSBus frames (SL280UHV + iComfort 49W95).
+
+    Field bit offsets, widths, and scales are confirmed directly against the
+    device's own `0x076E0000` diagnostic descriptor table and live Tests run.
+    Returns ``None`` when the frame does not match a known production schema.
+    """
+    cls = (arb_id >> 26) & 0b111
+    if cls == 1:
+        c1mid = (arb_id >> 18) & 0xFF
+        tp = (arb_id >> 17) & 1
+        if tp == 0 and c1mid == C1MID_ZONE_STATE and len(data) == 8:
+            out = _decode_zone_mode_and_setpoints(data)
+            out["kind"] = "zone_state"
+            out["display_temp_f"] = int.from_bytes(data[5:7], "big") / Q12_4_SCALE
+            out["zone_demand_pct"] = data[7] * 0.5
+            return out
+        if tp == 0 and c1mid == C1MID_ZONE_SETPOINT_CMD and len(data) == 5:
+            out = _decode_zone_mode_and_setpoints(data)
+            out["kind"] = "zone_setpoint_cmd"
+            return out
+        if tp == 0 and c1mid == C1MID_HUMIDITY_STATE and len(data) == 8:
+            return {
+                "kind": "humidity_state",
+                "mode_byte": data[0],
+                "humidify_setpoint_pct": data[1] * 0.5,
+                "dehumidify_setpoint_pct": data[2] * 0.5,
+                "status_flags": data[5],
+            }
+        if tp == 0 and c1mid == C1MID_HUMIDITY_SET_CMD and len(data) >= 3:
+            return {
+                "kind": "humidity_set_cmd",
+                "mode_byte": data[0],
+                "humidify_setpoint_pct": data[1] * 0.5,
+                "dehumidify_setpoint_pct": data[2] * 0.5,
+            }
+        return None
+    if cls != 3:
+        return None
+    al = (arb_id >> 25) & 1
+    c3mid = (arb_id >> 12) & 0x1FFF
+    src_et = (arb_id >> 2) & 0x1FF
+
+    if al:
+        return {
+            "kind": "alarm",
+            "alert_code": c3mid & 0x3FF,
+            "cleared": bool((c3mid >> 10) & 1),
+            "priority_bits": (c3mid >> 10) & 0x7,
+            "src_et": src_et,
+        }
+
+    if c3mid == C3MID_DEVICE_STATUS:
+        if src_et == 0x10 and len(data) == 7:
+            return {
+                "kind": "furnace_status",
+                "mode_byte": data[0],
+                "heating_rate_pct": data[2] * 0.5,
+                "blower_cfm": int.from_bytes(data[3:5], "big"),
+                "relay_flags": data[5],
+                "auto_start_delay": _bit(data, 49),
+                "blower_off_delay": _bit(data, 54),
+            }
+        if src_et == 0x40 and len(data) == 8:
+            return {
+                "kind": "thermostat_status",
+                "mode_byte": data[0],
+                "indoor_temp_f": (int.from_bytes(data[4:6], "big") >> 4) / Q12_4_SCALE,
+                "indoor_humidity_pct": data[7],
+            }
+        return None
+
+    if c3mid in DEMAND_SERVICES and len(data) >= 2:
+        return {
+            "kind": "demand",
+            "service": DEMAND_SERVICES[c3mid],
+            "system_mode": data[0],
+            "demand_pct": data[1] * 0.5,
+        }
+
+    if c3mid == C3MID_FURNACE_IGNITION_DIAG and len(data) == 7:
+        return {
+            "kind": "furnace_ignition_diag",
+            "flame_sense": _bit(data, 1),
+            "high_pressure_switch": _bit(data, 2),
+            "low_pressure_switch": _bit(data, 3),
+            "primary_limit_switch": _bit(data, 5),
+            "rollout_switch": _bit(data, 6),
+            "gas_valve": _bit(data, 7),
+            "g_input": _bit(data, 13),
+            "trial_for_ignition": _bit(data, 18),
+            "ignition_stabilization": _bit(data, 19),
+            "hsi_warmup": _bit(data, 20),
+            "interpurge": _bit(data, 21),
+            "postpurge": _bit(data, 22),
+            "prepurge": _bit(data, 23),
+            "flame_current_ua": int.from_bytes(data[3:5], "big") / Q12_4_SCALE,
+            "auto_restart_min": data[5],
+            "recycle_count": data[6] >> 4,
+        }
+
+    if c3mid == C3MID_FURNACE_BLOWER_DIAG and len(data) == 6:
+        return {
+            "kind": "furnace_blower_diag",
+            "blower_rpm": int.from_bytes(data[0:2], "big"),
+            "blower_power_pct": data[2] * 0.5,
+            "motor_raw": int.from_bytes(data[4:6], "big"),
+        }
+
+    if c3mid == C3MID_FURNACE_VOLTAGE_DIAG and len(data) >= 6:
+        out: dict[str, Any] = {
+            "kind": "furnace_voltage_diag",
+            "line_voltage_v": int.from_bytes(data[0:2], "big") / Q12_4_SCALE,
+            "vac_24_v": int.from_bytes(data[2:4], "big") / Q12_4_SCALE,
+            "igniter_voltage_v": int.from_bytes(data[4:6], "big") / Q12_4_SCALE,
+        }
+        if len(data) >= 8:
+            out["neutral_voltage_v"] = int.from_bytes(data[6:8], "big") / Q12_4_SCALE
+        return out
+
+    if c3mid in (C3MID_OUTDOOR_TEMP, C3MID_DISCHARGE_AIR_TEMP) and len(data) >= 2:
+        sensor = "outdoor_temp_f" if c3mid == C3MID_OUTDOOR_TEMP else "discharge_air_temp_f"
+        return {"kind": "temp_sensor", sensor: _decode_temp_sensor(data)}
+
+    if c3mid == C3MID_SYSTEM_CLOCK and len(data) >= 4:
+        return {
+            "kind": "system_clock",
+            "lennox_epoch_s": int.from_bytes(data[0:4], "big"),
+        }
+
+    return None
 
 
 # ------------------------------------------------------- message payloads ----
@@ -414,6 +619,9 @@ def _rebuild_name_maps() -> None:
 def decode_msg(arb_id: int, data: bytes) -> dict[str, Any]:
     d = decode_id(arb_id)
     d["data_hex"] = data.hex().upper()
+    observed = decode_observed_frame(arb_id, data)
+    if observed is not None:
+        d["observed"] = observed
     spec = MESSAGE_SPECS.get(d.get("msg") or "")
     if spec and d["class"] == spec.cls:
         # unpack payload bits MSB-first
@@ -476,7 +684,36 @@ def pretty_decode(d: dict[str, Any]) -> str:
     """One-line human-readable decode for the monitor."""
     name = d.get("msg") or "?"
     fields = d.get("fields") or {}
-    inner = ",".join(
+    parts = [
         f"{k}={v:#x}" if isinstance(v, int) and v > 9 else f"{k}={v}"
-        for k, v in fields.items())
+        for k, v in fields.items()
+    ]
+    observed = d.get("observed") or {}
+    if observed:
+        kind = observed.get("kind")
+        if kind == "furnace_status":
+            parts.append(f"cfm={observed['blower_cfm']} heat={observed['heating_rate_pct']:.1f}%")
+        elif kind == "thermostat_status":
+            parts.append(f"indoor={observed['indoor_temp_f']:.1f}F rh={observed['indoor_humidity_pct']}%")
+        elif kind == "demand":
+            parts.append(f"demand={observed['service']}:{observed['demand_pct']:.1f}% mode={observed['system_mode']:#x}")
+        elif kind == "furnace_blower_diag":
+            parts.append(f"rpm={observed['blower_rpm']} pwr={observed['blower_power_pct']:.1f}%")
+        elif kind == "furnace_voltage_diag":
+            parts.append(
+                f"line={observed['line_voltage_v']:.1f}V 24vac={observed['vac_24_v']:.1f}V ign={observed['igniter_voltage_v']:.1f}V"
+            )
+        elif kind == "alarm":
+            state = "clear" if observed["cleared"] else "set"
+            parts.append(f"alert={observed['alert_code']}({state})")
+        elif kind in ("zone_state", "zone_setpoint_cmd"):
+            parts.append(
+                f"{observed['system_mode']}/{observed['fan_mode']} "
+                f"heat={observed['heat_setpoint_f']:.1f}F cool={observed['cool_setpoint_f']:.1f}F"
+            )
+        elif kind in ("humidity_state", "humidity_set_cmd"):
+            parts.append(
+                f"hum={observed['humidify_setpoint_pct']:.1f}% dehum={observed['dehumidify_setpoint_pct']:.1f}%"
+            )
+    inner = ",".join(parts)
     return f"{d['class_name']:9s} {name:28s} id={d['raw']:#08X} data[{d['data_hex']}] {inner}".rstrip()

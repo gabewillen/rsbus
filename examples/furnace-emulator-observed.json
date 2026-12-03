@@ -1,0 +1,83 @@
+{
+  "name": "Observed SL280UHV startup candidates",
+  "evidence": "captures/candump-20260917T170921Z.log",
+  "notes": [
+    "Extracted from repeated startup and loading sequences.",
+    "Transmit remains disabled unless the emulator is explicitly run with --send.",
+    "Response direction is a hypothesis because candump does not identify the physical sender."
+  ],
+  "startup": [],
+  "responses": [
+    {
+      "match": {
+        "arbitration_id": "0x0c200840",
+        "data": "c47f0006938000"
+      },
+      "send": {
+        "arbitration_id": "0x0c706040",
+        "data": "0033b7a6590601be",
+        "delay_s": 0.1
+      },
+      "cooldown_s": 10.0
+    },
+    {
+      "match": {
+        "arbitration_id": "0x0c200840",
+        "data": "e07f0000008000"
+      },
+      "send": [
+        {
+          "arbitration_id": "0x0c2009c0",
+          "data": "e07f0010",
+          "delay_s": 0.02
+        },
+        {
+          "arbitration_id": "0x0c200900",
+          "data": "e07f000045d45d50",
+          "delay_s": 0.1
+        },
+        {
+          "arbitration_id": "0x0c200000",
+          "data": "e07f0000",
+          "delay_s": 0.1
+        },
+        {
+          "arbitration_id": "0x0c410800",
+          "data": "008000",
+          "delay_s": 0.1
+        }
+      ],
+      "cooldown_s": 10.0
+    },
+    {
+      "match": {
+        "arbitration_id": "0x0c200840",
+        "data": "20040000008000"
+      },
+      "send": [
+        {
+          "arbitration_id": "0x0c200000",
+          "data": "e0048000",
+          "delay_s": 0.1
+        },
+        {
+          "arbitration_id": "0x0c080000",
+          "data": "00100001",
+          "delay_s": 0.3
+        },
+        {
+          "arbitration_id": "0x0c008000",
+          "data": "305c1f9d80",
+          "delay_s": 6.0
+        },
+        {
+          "arbitration_id": "0x0c2009c0",
+          "data": "e07f0010",
+          "delay_s": 7.5
+        }
+      ],
+      "cooldown_s": 10.0
+    }
+  ],
+  "periodic": []
+}

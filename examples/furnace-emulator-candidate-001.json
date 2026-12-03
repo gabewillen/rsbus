@@ -1,0 +1,17 @@
+{
+  "responses": [
+    {
+      "match": {
+        "arbitration_id": "0x0c101000",
+        "data": "00100001190601be"
+      },
+      "send": {
+        "arbitration_id": "0x0c706040",
+        "data": "0033b7a6590601be",
+        "delay_s": 0.065
+      },
+      "cooldown_s": 1.0
+    }
+  ],
+  "periodic": []
+}
